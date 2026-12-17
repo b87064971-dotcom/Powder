@@ -92,8 +92,6 @@
       font-size: 0.8rem;
       color: #32d74b;
     }
-
-    /* Player container holds both video and custom caption overlay */
     .player-box {
       position: relative;
       width: 100%;
@@ -106,6 +104,9 @@
       width: 100%;
       display: block;
       max-height: 70vh;
+    }
+    video::-webkit-media-controls-fullscreen-button {
+      display: none;
     }
     .player-box:fullscreen video,
     .player-box:-webkit-full-screen video {
@@ -149,13 +150,13 @@
       </label>
 
       <label class="upload-btn" id="subBtn">
-        2. Select Subtitles (.srt)
-        <span id="subName">Tap to pick .srt file</span>
-        <input type="file" id="subInput">
+        2. Select Subtitles (.srt / .txt)
+        <span id="subName">Tap to pick subtitle file</span>
+        <input type="file" id="subInput" accept=".srt,.vtt,.txt,text/plain,application/x-subrip">
       </label>
     </div>
 
-    <textarea id="pasteBox" placeholder="Or paste .srt text here if Files grayed it out..."></textarea>
+    <textarea id="pasteBox" placeholder="Or paste .srt text here if Files still grays it out..."></textarea>
 
     <div class="controls">
       <div>
@@ -175,7 +176,7 @@
   </div>
 
   <div class="player-box" id="playerBox">
-    <video id="player" controls playsinline webkit-playsinline></video>
+    <video id="player" controls playsinline webkit-playsinline controlsList="nofullscreen"></video>
     <div class="caption-layer">
       <span id="captionPill" class="caption-pill"></span>
     </div>
@@ -202,19 +203,29 @@
     videoInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
+      if (player.src) URL.revokeObjectURL(player.src);
       videoName.textContent = file.name;
       vidBtn.classList.add('ready');
       player.src = URL.createObjectURL(file);
     });
 
-    subInput.addEventListener('change', async (e) => {
+    subInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
       subName.textContent = file.name;
       subBtn.classList.add('ready');
-      const text = await file.text();
-      pasteBox.value = text;
-      loadCues(text);
+
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        const text = evt.target.result || '';
+        pasteBox.value = text;
+        loadCues(text);
+      };
+      reader.onerror = function() {
+        statusMsg.textContent = 'Error reading file. Rename .srt to .txt or paste text above.';
+        statusMsg.style.color = '#ff453a';
+      };
+      reader.readAsText(file);
     });
 
     pasteBox.addEventListener('input', () => {
@@ -224,10 +235,10 @@
     function loadCues(raw) {
       cues = parseSubtitles(raw);
       if (cues.length > 0) {
-        statusMsg.textContent = `Ready: ${cues.length} lines loaded (First line: "${cues[0].text.replace(/\n/g, ' ')}")`;
+        statusMsg.textContent = `Ready: ${cues.length} lines loaded (First: "${cues[0].text.replace(/\n/g, ' ')}")`;
         statusMsg.style.color = '#32d74b';
       } else {
-        statusMsg.textContent = 'No valid subtitle timestamps found in file.';
+        statusMsg.textContent = 'No valid subtitle timestamps found. Check format.';
         statusMsg.style.color = '#ff453a';
       }
       renderCaption();
@@ -258,16 +269,15 @@
         return;
       }
       const t = player.currentTime - offsetSeconds;
-      const match = cues.find(c => t >= c.start && t <= c.end);
-      captionPill.textContent = match ? match.text : '';
+      const matches = cues.filter(c => t >= c.start && t <= c.end);
+      captionPill.textContent = matches.map(m => m.text).join('\n');
     }
 
-    // Update smoothly during playback and scrubbing
     player.addEventListener('timeupdate', renderCaption);
     player.addEventListener('seeked', renderCaption);
 
     function timeToSec(str) {
-      const clean = str.trim().replace(',', '.');
+      const clean = str.trim().replace(',', '.').replace(/[^\d:.]/g, '');
       const parts = clean.split(':').map(parseFloat);
       if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
       if (parts.length === 2) return parts[0] * 60 + parts[1];
@@ -275,17 +285,21 @@
     }
 
     function parseSubtitles(raw) {
-      // Strip UTF-8 BOM if present and normalize line endings
-      const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-      const blocks = normalized.split(/\n\n+/);
+      const normalized = raw
+        .replace(/^\uFEFF/, '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n');
+      const blocks = normalized.split(/\n\s*\n/);
       const parsed = [];
 
       for (const block of blocks) {
-        const lines = block.trim().split('\n').filter(Boolean);
+        const lines = block.trim().split('\n').map(l => l.trim()).filter(Boolean);
         const timeIdx = lines.findIndex(l => l.includes('-->'));
         if (timeIdx === -1) continue;
 
         const [startStr, endStr] = lines[timeIdx].split('-->');
+        if (!startStr || !endStr) continue;
+
         const start = timeToSec(startStr);
         const end = timeToSec(endStr.trim().split(/\s+/)[0]);
         const text = lines.slice(timeIdx + 1).join('\n').replace(/<[^>]+>/g, '').trim();

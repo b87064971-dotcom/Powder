@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-  <title>iPad Video + Subtitle Player</title>
+  <title>iPad Video + Caption Player</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -15,6 +15,7 @@
       display: flex;
       flex-direction: column;
       align-items: center;
+      gap: 14px;
     }
     .card {
       width: 100%;
@@ -22,18 +23,17 @@
       background: #1c1c1e;
       border-radius: 14px;
       padding: 16px;
-      margin-bottom: 16px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 12px;
     }
     .file-row {
       display: flex;
       flex-wrap: wrap;
-      gap: 12px;
+      gap: 10px;
     }
     .upload-btn {
-      flex: 1 1 220px;
+      flex: 1 1 200px;
       background: #2c2c2e;
       border: 1px dashed #555;
       border-radius: 10px;
@@ -43,9 +43,6 @@
       font-size: 0.95rem;
       color: #fff;
     }
-    .upload-btn:active {
-      background: #3a3a3c;
-    }
     .upload-btn span {
       display: block;
       font-size: 0.8rem;
@@ -53,8 +50,18 @@
       margin-top: 4px;
       word-break: break-all;
     }
-    input[type="file"] {
-      display: none;
+    input[type="file"] { display: none; }
+    textarea {
+      width: 100%;
+      height: 76px;
+      background: #2c2c2e;
+      color: #fff;
+      border: 1px solid #444;
+      border-radius: 8px;
+      padding: 10px;
+      font-family: monospace;
+      font-size: 0.85rem;
+      resize: vertical;
     }
     .video-box {
       width: 100%;
@@ -62,25 +69,18 @@
       background: #000;
       border-radius: 14px;
       overflow: hidden;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
     }
     video {
       width: 100%;
       display: block;
-      max-height: 70vh;
+      max-height: 68vh;
     }
     .tweak-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
       font-size: 0.9rem;
       color: #ccc;
-    }
-    .offset-controls {
-      display: flex;
-      align-items: center;
-      gap: 8px;
     }
     button.step-btn {
       background: #2c2c2e;
@@ -88,7 +88,11 @@
       border: 1px solid #444;
       border-radius: 8px;
       padding: 8px 12px;
-      font-size: 0.95rem;
+      font-size: 0.9rem;
+    }
+    .status {
+      font-size: 0.82rem;
+      color: #32d74b;
     }
   </style>
 </head>
@@ -96,27 +100,30 @@
 
   <div class="card">
     <div class="file-row">
-      <!-- No restrictive accept filter so iPad Files app never grays out files -->
       <label class="upload-btn">
-        1. Tap to Select Video
-        <span id="videoName">From Photos or Files (.mp4, .mov)</span>
+        1. Select Video
+        <span id="videoName">Tap to choose MP4 / MOV</span>
         <input type="file" id="videoInput" accept="video/*">
       </label>
 
       <label class="upload-btn">
-        2. Tap to Select Subtitles
-        <span id="subName">From Files (.srt or .vtt)</span>
+        2. Select .SRT File
+        <span id="subName">Tap to choose subtitle file</span>
         <input type="file" id="subInput">
       </label>
     </div>
 
+    <textarea id="pasteBox" placeholder="Or paste your .srt subtitle text directly here..."></textarea>
+
     <div class="tweak-row">
-      <span>Subtitle Sync Offset: <strong id="offsetDisplay">0.0s</strong></span>
-      <div class="offset-controls">
+      <span>Sync Offset: <strong id="offsetDisplay">0.0s</strong></span>
+      <div>
         <button type="button" class="step-btn" onclick="shiftOffset(-0.5)">-0.5s</button>
         <button type="button" class="step-btn" onclick="shiftOffset(0.5)">+0.5s</button>
       </div>
     </div>
+
+    <div id="statusMsg" class="status"></div>
   </div>
 
   <div class="video-box">
@@ -126,62 +133,64 @@
   <script>
     const videoInput = document.getElementById('videoInput');
     const subInput = document.getElementById('subInput');
+    const pasteBox = document.getElementById('pasteBox');
     const videoName = document.getElementById('videoName');
     const subName = document.getElementById('subName');
     const player = document.getElementById('player');
     const offsetDisplay = document.getElementById('offsetDisplay');
+    const statusMsg = document.getElementById('statusMsg');
 
     let rawSrtText = '';
     let offsetSeconds = 0;
-    let currentTrackUrl = null;
+    let activeTrack = null;
 
-    // 1. Load video directly from iPad memory
     videoInput.addEventListener('change', (e) => {
       const file = e.target.files[0];
       if (!file) return;
       videoName.textContent = file.name;
       player.src = URL.createObjectURL(file);
+      if (rawSrtText) buildNativeTrack();
     });
 
-    // 2. Load .srt or .vtt and convert to native WebVTT track so iPad fullscreen keeps captions
     subInput.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
       subName.textContent = file.name;
       rawSrtText = await file.text();
-      applySubtitles();
+      pasteBox.value = rawSrtText;
+      buildNativeTrack();
+    });
+
+    pasteBox.addEventListener('input', () => {
+      rawSrtText = pasteBox.value;
+      buildNativeTrack();
     });
 
     function shiftOffset(delta) {
       offsetSeconds = Math.round((offsetSeconds + delta) * 10) / 10;
       offsetDisplay.textContent = (offsetSeconds > 0 ? '+' : '') + offsetSeconds.toFixed(1) + 's';
-      if (rawSrtText) applySubtitles();
+      if (rawSrtText) buildNativeTrack();
     }
 
-    function applySubtitles() {
-      const vttText = convertToVtt(rawSrtText, offsetSeconds);
-      const blob = new Blob([vttText], { type: 'text/vtt' });
+    function buildNativeTrack() {
+      const cues = parseSrt(rawSrtText, offsetSeconds);
 
-      if (currentTrackUrl) URL.revokeObjectURL(currentTrackUrl);
-      currentTrackUrl = URL.createObjectURL(blob);
+      // Disable any previous tracks
+      for (let i = 0; i < player.textTracks.length; i++) {
+        player.textTracks[i].mode = 'disabled';
+      }
 
-      // Remove old tracks
-      player.querySelectorAll('track').forEach(t => t.remove());
+      // Create a native Safari text track in memory
+      activeTrack = player.addTextTrack('captions', 'Subtitles', 'en');
+      activeTrack.mode = 'showing';
 
-      const track = document.createElement('track');
-      track.kind = 'subtitles';
-      track.label = 'Captions';
-      track.srclang = 'en';
-      track.src = currentTrackUrl;
-      track.default = true;
-      player.appendChild(track);
+      for (const c of cues) {
+        try {
+          activeTrack.addCue(new VTTCue(c.start, c.end, c.text));
+        } catch (err) {}
+      }
 
-      // Force track to show immediately in Safari
-      setTimeout(() => {
-        if (player.textTracks[0]) {
-          player.textTracks[0].mode = 'showing';
-        }
-      }, 50);
+      statusMsg.textContent = `Loaded ${cues.length} caption lines.`;
     }
 
     function timeToSec(str) {
@@ -191,33 +200,24 @@
       return 0;
     }
 
-    function secToVttTime(sec) {
-      const clamped = Math.max(0, sec);
-      const h = String(Math.floor(clamped / 3600)).padStart(2, '0');
-      const m = String(Math.floor((clamped % 3600) / 60)).padStart(2, '0');
-      const s = (clamped % 60).toFixed(3).padStart(6, '0');
-      return `${h}:${m}:${s}`;
-    }
-
-    function convertToVtt(raw, offset) {
+    function parseSrt(raw, offset) {
       const blocks = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split(/\n\n+/);
-      let out = 'WEBVTT\n\n';
-
+      const parsed = [];
       for (const block of blocks) {
         const lines = block.trim().split('\n').filter(Boolean);
         const timeIdx = lines.findIndex(l => l.includes('-->'));
         if (timeIdx === -1) continue;
 
         const [startRaw, endRaw] = lines[timeIdx].split('-->');
-        const start = timeToSec(startRaw) + offset;
-        const end = timeToSec(endRaw.split(' ')[0]) + offset;
-        const text = lines.slice(timeIdx + 1).join('\n');
+        const start = Math.max(0, timeToSec(startRaw) + offset);
+        const end = Math.max(0, timeToSec(endRaw.split(' ')[0]) + offset);
+        const text = lines.slice(timeIdx + 1).join('\n').replace(/<[^>]+>/g, '');
 
-        if (!isNaN(start) && !isNaN(end) && end > 0) {
-          out += `${secToVttTime(start)} --> ${secToVttTime(end)}\n${text}\n\n`;
+        if (!isNaN(start) && !isNaN(end) && end > start) {
+          parsed.push({ start, end, text });
         }
       }
-      return out;
+      return parsed;
     }
   </script>
 
